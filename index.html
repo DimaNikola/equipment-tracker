@@ -271,6 +271,12 @@
   }
 
   .stat-card{
+    appearance:none;
+    color:inherit;
+    font:inherit;
+    text-align:left;
+    align-items:stretch;
+    cursor:pointer;
     background:var(--surface);
     border:1px solid var(--border-soft);
     border-radius:12px;
@@ -280,6 +286,7 @@
     flex-direction:column;
     gap:2px;
   }
+  .stat-card[aria-pressed="true"]{border-color:var(--accent);}
   .stat-card .num{
     font-family:var(--font-display);
     font-size:24px;
@@ -695,23 +702,23 @@
   </div>
 </header>
 
-<div class="stats-row">
-  <div class="stat-card">
-    <div class="num" id="statTotal">—</div>
-    <div class="label">Всего позиций</div>
-  </div>
-  <div class="stat-card garage">
-    <div class="num" id="statGarage">—</div>
-    <div class="label">Гараж</div>
-  </div>
-  <div class="stat-card office">
-    <div class="num" id="statOffice">—</div>
-    <div class="label">Офис</div>
-  </div>
-  <div class="stat-card object">
-    <div class="num" id="statObject">—</div>
-    <div class="label">Объект</div>
-  </div>
+<div class="stats-row" role="group" aria-label="Фильтр по местонахождению">
+  <button type="button" class="stat-card" data-filter="all" aria-pressed="true" aria-controls="equipmentGrid">
+    <span class="num" id="statTotal">—</span>
+    <span class="label">Всего позиций</span>
+  </button>
+  <button type="button" class="stat-card garage" data-filter="0" aria-pressed="false" aria-controls="equipmentGrid">
+    <span class="num" id="statGarage">—</span>
+    <span class="label">Гараж</span>
+  </button>
+  <button type="button" class="stat-card office" data-filter="1" aria-pressed="false" aria-controls="equipmentGrid">
+    <span class="num" id="statOffice">—</span>
+    <span class="label">Офис</span>
+  </button>
+  <button type="button" class="stat-card object" data-filter="2" aria-pressed="false" aria-controls="equipmentGrid">
+    <span class="num" id="statObject">—</span>
+    <span class="label">Объект</span>
+  </button>
 </div>
 
 <main>
@@ -771,7 +778,18 @@
   const equipmentRef = db.ref("equipment");
   const connectedRef = db.ref(".info/connected");
 
-  const CORRECT_PIN = "7777";
+  // Локальная блокировка интерфейса. Доступ к данным регулируют правила Firebase.
+  async function checkPin(value){
+    if (!/^\d{4}$/.test(value)) return false;
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", encoder.encode(value), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({
+      name: "PBKDF2", hash: "SHA-256", iterations: 600000,
+      salt: encoder.encode("1c838091575f6dee1e18ed69621d9cf1")
+    }, key, 256);
+    const digest = Array.from(new Uint8Array(bits), b => b.toString(16).padStart(2, "0")).join("");
+    return digest === "7f74a0915c89a8d62cab8cf976643492ccf4bdfa3c814510015080c1427868f0";
+  }
 
   /* Три положения слайдера местонахождения. Индекс хранится в поле
      "location" каждой позиции оборудования: 0 = Гараж, 1 = Офис, 2 = Объект. */
@@ -819,6 +837,7 @@
   let equipmentData = {};
   let isAuthorized = false;
   let searchTerm = "";
+  let locationFilter = "all";
   let firstLoadDone = false;
 
   /* =========================================================
@@ -902,11 +921,17 @@
   /* =========================================================
      ОТРИСОВКА
   ========================================================== */
+  // Записи без местонахождения по-прежнему относятся к гаражу.
+  function locationIndex(item){
+    return [1, 2].includes(item.location) ? item.location : 0;
+  }
+
   function getFilteredSortedItems(){
     const term = searchTerm.trim().toLowerCase();
     return Object.keys(equipmentData).map(function(id){
       return Object.assign({ id: id }, equipmentData[id]);
     }).filter(function(item){
+      if (locationFilter !== "all" && locationIndex(item) !== Number(locationFilter)) return false;
       if (!term) return true;
       const name = (item.name || "").toLowerCase();
       const category = (item.category || "").toLowerCase();
@@ -925,9 +950,7 @@
       ? '<span class="qty-badge">× ' + escapeHtml(item.quantity) + '</span>'
       : "";
 
-    // Местонахождение: 0 = Гараж, 1 = Офис, 2 = Объект. Для записей,
-    // созданных до появления этого поля, по умолчанию считаем "Гараж".
-    const locIndex = (typeof item.location === "number" && item.location >= 0 && item.location <= 2) ? item.location : 0;
+    const locIndex = locationIndex(item);
     const locOptionsHtml = LOCATIONS.map(function(label, idx){
       const activeClass = idx === locIndex ? " active" : "";
       return '<button type="button" class="loc-opt' + activeClass + '" data-loc="' + idx + '">' + escapeHtml(label) + '</button>';
@@ -962,7 +985,11 @@
       return;
     }
     if (items.length === 0){
-      gridEl.innerHTML = '<div class="empty-state">Ничего не найдено по запросу «' + escapeHtml(searchTerm) + '».</div>';
+      const message = searchTerm.trim()
+        ? "Ничего не найдено по запросу «" + escapeHtml(searchTerm) + "»."
+        : locationFilter === "all" ? "Список пуст."
+        : "В разделе «" + LOCATIONS[Number(locationFilter)] + "» пока нет оборудования.";
+      gridEl.innerHTML = '<div class="empty-state">' + message + '</div>';
       return;
     }
     gridEl.innerHTML = items.map(cardTemplate).join("");
@@ -973,8 +1000,7 @@
     const total = all.length;
     const counts = [0, 0, 0];
     all.forEach(function(it){
-      const idx = (typeof it.location === "number" && it.location >= 0 && it.location <= 2) ? it.location : 0;
-      counts[idx]++;
+      counts[locationIndex(it)]++;
     });
     statTotal.textContent = total || "0";
     statGarage.textContent = counts[0] || "0";
@@ -1000,8 +1026,20 @@
   }
 
   /* =========================================================
-     ПОИСК
+     ФИЛЬТР ПО МЕСТОНАХОЖДЕНИЮ И ПОИСК
   ========================================================== */
+  const filterButtons = document.querySelectorAll(".stat-card");
+  filterButtons.forEach(function(button){
+    button.addEventListener("click", function(){
+      locationFilter = button.dataset.filter;
+      filterButtons.forEach(function(other){
+        other.setAttribute("aria-pressed", String(other === button));
+      });
+      renderGrid();
+      updateAuthUI();
+    });
+  });
+
   searchInput.addEventListener("input", function(e){
     searchTerm = e.target.value;
     renderGrid();
@@ -1018,7 +1056,9 @@
     setTimeout(function(){ pinInput.focus(); }, 10);
   }
 
+  let pinAttempt = 0;
   function closePinModal(){
+    pinAttempt++;
     pinOverlay.classList.remove("show");
     pinInput.value = "";
     pinError.textContent = "";
@@ -1044,9 +1084,26 @@
     if (e.key === "Escape" && pinOverlay.classList.contains("show")) closePinModal();
   });
 
-  pinForm.addEventListener("submit", function(e){
+  pinForm.addEventListener("submit", async function(e){
     e.preventDefault();
-    if (pinInput.value === CORRECT_PIN){
+    const submit = pinForm.querySelector('button[type="submit"]');
+    if (submit.disabled) return;
+    const attempt = ++pinAttempt;
+    submit.disabled = true;
+    pinInput.readOnly = true;
+    pinError.textContent = "";
+    let valid;
+    try {
+      valid = await checkPin(pinInput.value);
+    } catch (err) {
+      if (attempt === pinAttempt) pinError.textContent = "Не удалось проверить ПИН-код. Откройте сайт через HTTPS.";
+      return;
+    } finally {
+      submit.disabled = false;
+      pinInput.readOnly = false;
+    }
+    if (attempt !== pinAttempt) return;
+    if (valid){
       isAuthorized = true;
       updateAuthUI();
       closePinModal();
